@@ -212,24 +212,39 @@ class BeamShortcutUNet(nn.Module):
 _POLY2_CACHE = {}
 
 
-def _poly2_mats(Tp, k, device):
-    """최소제곱 의사역행렬과 외삽 시점 Vandermonde 행 (Tp, k, device별 상수, 한 번만 계산).
-    추론 때마다 pinv(SVD)를 다시 계산하지 않으므로 더 빠르고 CUDA Graph 캡처도 가능하다 (결과는 동일)."""
-    key = (Tp, k, str(device))
+def _poly2_mats(Tp, k, device, tau=None):
+    """최소제곱 의사역행렬과 외삽 시점 Vandermonde 행 (Tp, k, device, τ별 상수, 한 번만 계산).
+    추론 때마다 pinv(SVD)를 다시 계산하지 않으므로 더 빠르고 CUDA Graph 캡처도 가능하다 (결과는 동일).
+    tau: 최근 강조 가중 최소제곱의 시간 상수 [관측 수], 가중치 w(o) = exp(o/τ), o = −(Tp−1)…0.
+         None/inf = 균등 가중 (기존과 동일한 pinv). 가중 시 P = (AᵀWA)⁻¹AᵀW."""
+    key = (Tp, k, str(device), tau)
     if key not in _POLY2_CACHE:
         t = torch.arange(Tp, device=device, dtype=torch.float64) - (Tp - 1)
         tk = torch.tensor([float(k)], device=device, dtype=torch.float64)
         V = lambda x, deg: torch.stack([x ** i for i in range(deg, -1, -1)], -1)
-        _POLY2_CACHE[key] = (torch.linalg.pinv(V(t, 1)).T, V(tk, 1).T, torch.linalg.pinv(V(t, 2)).T, V(tk, 2).T)
+        if tau is None or math.isinf(tau):
+            P = lambda A: torch.linalg.pinv(A)
+        else:
+            w = torch.exp(t / tau)
+            P = lambda A: torch.linalg.inv(A.T @ (A * w[:, None])) @ (A.T * w[None, :])
+        _POLY2_CACHE[key] = (P(V(t, 1)).T, V(tk, 1).T, P(V(t, 2)).T, V(tk, 2).T)
     return _POLY2_CACHE[key]
 
 
-def poly2_extrapolate(s: torch.Tensor, k: int) -> torch.Tensor:
+def _set_tau(model, tau):
+    """2차 외삽 최근 강조 가중 τ: 유한하면 poly_tau 버퍼로 저장 (None/inf면 버퍼 없음 = 기존 체크포인트 형식)."""
+    if tau is None or math.isinf(tau):
+        return None
+    model.register_buffer("poly_tau", torch.tensor([float(tau)]))
+    return float(tau)
+
+
+def poly2_extrapolate(s: torch.Tensor, k: int, tau=None) -> torch.Tensor:
     """s (N, Tp) 복소 빔계수 history -> t = k 외삽값 (N,). 위상: 인접 차분 wrap 후 누적(unwrap) -> 2차 최소제곱,
     진폭: 1차 최소제곱 (>= 0). baselines.py Poly2_blind / ManifoldPoly2와 같은 식 (시간축 o = -(Tp-1)..0, 예측 o = k)."""
     Tp = s.shape[-1]
     s64 = s.to(torch.complex128)
-    P1T, V1k, P2T, V2k = _poly2_mats(Tp, k, s.device)
+    P1T, V1k, P2T, V2k = _poly2_mats(Tp, k, s.device, tau)
     ang = torch.angle(s64)
     dd = torch.remainder(ang[:, 1:] - ang[:, :-1] + math.pi, 2 * math.pi) - math.pi
     ph = torch.cat([ang[:, :1], ang[:, :1] + torch.cumsum(dd, -1)], -1)
@@ -246,19 +261,20 @@ class BeamShortcutPolyUNet(BeamShortcutUNet):
     horizon k(스텝)는 구조의 일부라 poly_k 버퍼로 저장. poly_flag 버퍼로 표시."""
     extra_in = 2
 
-    def __init__(self, in_channels, k_steps, out_channels=2, dropout=0.5, n_bottleneck_layers=3):
+    def __init__(self, in_channels, k_steps, out_channels=2, dropout=0.5, n_bottleneck_layers=3, poly_tau=None):
         super().__init__(in_channels, out_channels, dropout=dropout, n_bottleneck_layers=n_bottleneck_layers)
         self.c_re = nn.Parameter(torch.ones(1))
         self.c_im = nn.Parameter(torch.zeros(1))
         self.register_buffer("poly_flag", torch.ones(1))
         self.register_buffer("poly_k", torch.tensor([float(k_steps)]))
         self.k_steps = int(k_steps)                           # forward에서 .item() 동기화 없이 쓰기 위한 파이썬 정수 (CUDA Graph 가능)
+        self.tau_w = _set_tau(self, poly_tau)              # 파이썬 float (버퍼 poly_tau와 이름 분리)
 
     def forward(self, x):
         Hc = _to_complex(x)
         a = manifold_beam(Hc)
         s = torch.einsum("ntij,nij->nt", Hc, a.conj())
-        s_poly = poly2_extrapolate(s.detach(), self.k_steps)
+        s_poly = poly2_extrapolate(s.detach(), self.k_steps, self.tau_w)
         s_hat = s @ torch.complex(self.w_re, self.w_im) + torch.complex(self.c_re, self.c_im) * s_poly
         lin = _to_real((s_hat[:, None, None] * a)[:, None])
         proj = _to_real(s[:, :, None, None] * a[:, None])
@@ -301,13 +317,14 @@ class BeamAlignedPolyUNet(BeamAlignedUNet):
     aligned_poly_flag, poly_k 버퍼로 표시 (v10 시험 학습의 체크포인트 형식과 같음)."""
     extra_in = 2
 
-    def __init__(self, in_channels, k_steps, out_channels=2, dropout=0.5, n_bottleneck_layers=3):
+    def __init__(self, in_channels, k_steps, out_channels=2, dropout=0.5, n_bottleneck_layers=3, poly_tau=None):
         super().__init__(in_channels, out_channels, dropout, n_bottleneck_layers)
         self.c_re = nn.Parameter(torch.ones(1))
         self.c_im = nn.Parameter(torch.zeros(1))
         self.register_buffer("aligned_poly_flag", torch.ones(1))
         self.register_buffer("poly_k", torch.tensor([float(k_steps)]))
         self.k_steps = int(k_steps)
+        self.tau_w = _set_tau(self, poly_tau)              # 파이썬 float (버퍼 poly_tau와 이름 분리)
 
     def forward(self, x):
         Hc = _to_complex(x)
@@ -315,7 +332,7 @@ class BeamAlignedPolyUNet(BeamAlignedUNet):
         M, L = a.shape[-2:]
         u = a * math.sqrt(M * L)
         s = torch.einsum("ntij,nij->nt", Hc, a.conj())
-        s_poly = poly2_extrapolate(s.detach(), self.k_steps)
+        s_poly = poly2_extrapolate(s.detach(), self.k_steps, self.tau_w)
         s_hat = s @ torch.complex(self.w_re, self.w_im) + torch.complex(self.c_re, self.c_im) * s_poly
         lin = _to_real((s_hat[:, None, None] * a)[:, None])
         xa = _to_real(Hc * u.conj()[:, None])
@@ -325,14 +342,100 @@ class BeamAlignedPolyUNet(BeamAlignedUNet):
         return _to_real(R * u[:, None]) + lin
 
 
+def _init_freq_net(model, Tp, n_sc, d):
+    """부반송파 공동 빔계수 보정망 (APF·PF 공통). 출력층 0 초기화 -> 학습 시작점 = 보정망 없는 모델."""
+    model.n_sc = int(n_sc)
+    model.fnet_time = nn.Sequential(nn.Conv2d(4, d, 3, padding=1), nn.GELU(), nn.Conv2d(d, d, 3, padding=1), nn.GELU(),
+                                    nn.Conv2d(d, d, (1, Tp)))                        # (B, d, S, 1): 부반송파별 시간 요약
+    model.fnet_pos = nn.Parameter(torch.zeros(1, model.n_sc, d))
+    model.fnet_mix = nn.TransformerEncoder(
+        nn.TransformerEncoderLayer(d_model=d, nhead=4, dim_feedforward=2 * d, dropout=0.1, batch_first=True), num_layers=2)
+    model.fnet_out = nn.Linear(d, 2)
+    nn.init.zeros_(model.fnet_out.weight); nn.init.zeros_(model.fnet_out.bias)
+    model.register_buffer("n_sc_buf", torch.tensor([float(n_sc)]))
+
+
+def _freq_delta(model, s, s_poly, dtype):
+    """s (N, Tp), s_poly (N,), N = B * n_sc (윈도우 우선, 부반송파 다음) -> 부반송파별 보정 Δs (N,)."""
+    N, Tp = s.shape
+    S = model.n_sc
+    sb, spb = s.view(N // S, S, Tp), s_poly.view(N // S, S)
+    scale = (sb.abs() ** 2).mean(dim=(1, 2), keepdim=True).sqrt().clamp_min(1e-12)       # (B, 1, 1)
+    zb, zp = sb / scale, (spb / scale[:, :, 0])[:, :, None].expand(-1, -1, Tp)
+    feat = torch.stack([zb.real, zb.imag, zp.real, zp.imag], 1).to(dtype)                # (B, 4, S, Tp)
+    h = model.fnet_time(feat).squeeze(-1).transpose(1, 2)                                # (B, S, d)
+    o = model.fnet_out(model.fnet_mix(h + model.fnet_pos))                               # (B, S, 2)
+    return (torch.complex(o[..., 0], o[..., 1]) * scale[:, :, 0]).reshape(N)
+
+
+class BeamShortcutPolyFreqUNet(BeamShortcutPolyUNet):
+    """BSC-UNet-PF: BSC-UNet-P(빔 정렬 없음) + 부반송파 공동 빔계수 보정망 (APF와 같은 보정망).
+      ŝ = Σ_l w_l s(l) + c·s_p(k) + Δs,  UNet 입력·출력은 BSC-UNet-P와 같음.
+    출력층 0 초기화 -> 학습 시작점 = BSC-UNet-P. pfreq_flag, n_sc 버퍼로 표시."""
+
+    def __init__(self, in_channels, k_steps, n_sc=12, out_channels=2, dropout=0.5, n_bottleneck_layers=3, d=64, poly_tau=None):
+        super().__init__(in_channels, k_steps, out_channels, dropout, n_bottleneck_layers, poly_tau)
+        _init_freq_net(self, in_channels // 2, n_sc, d)
+        self.register_buffer("pfreq_flag", torch.ones(1))
+
+    def forward(self, x):
+        Hc = _to_complex(x)
+        a = manifold_beam(Hc)
+        s = torch.einsum("ntij,nij->nt", Hc, a.conj())
+        s_poly = poly2_extrapolate(s.detach(), self.k_steps, self.tau_w)
+        s_hat = s @ torch.complex(self.w_re, self.w_im) + torch.complex(self.c_re, self.c_im) * s_poly             + _freq_delta(self, s, s_poly, x.dtype)
+        lin = _to_real((s_hat[:, None, None] * a)[:, None])
+        proj = _to_real(s[:, :, None, None] * a[:, None])
+        proj_poly = _to_real((s_poly[:, None, None] * a)[:, None])
+        return self.unet(torch.cat([x, proj, proj_poly], 1)) + lin
+
+
+class BeamAlignedPolyFreqUNet(BeamAlignedPolyUNet):
+    """BSC-UNet-APF: BSC-UNet-AP + 부반송파 공동 빔계수 보정망. 한 윈도우의 부반송파 n_sc개는 배치에서 연속 샘플
+    (data.to_model_io 순서: 윈도우 우선, 부반송파 다음)이므로 (B, n_sc)로 묶어, 빔계수 history s (n_sc x Tp)와 2차 외삽값 s_p를
+    시간 합성곱(시간 요약) -> 부반송파 간 self-attention(주파수 = 경로 지연 구조) 으로 처리해 부반송파별 보정 Δs를 더한다.
+      ŝ = Σ_l w_l s(l) + c·s_p(k) + Δs,   Δs = scale · f([s, s_p] / scale),  scale = 윈도우 빔계수 rms
+    출력층 0 초기화 -> 학습 시작점 = BSC-UNet-AP. freq_flag, n_sc 버퍼로 표시."""
+
+    def __init__(self, in_channels, k_steps, n_sc=12, out_channels=2, dropout=0.5, n_bottleneck_layers=3, d=64, poly_tau=None):
+        super().__init__(in_channels, k_steps, out_channels, dropout, n_bottleneck_layers, poly_tau)
+        _init_freq_net(self, in_channels // 2, n_sc, d)
+        self.register_buffer("freq_flag", torch.ones(1))
+
+    def forward(self, x):
+        Hc = _to_complex(x)
+        a = manifold_beam(Hc)
+        M, L = a.shape[-2:]
+        u = a * math.sqrt(M * L)
+        s = torch.einsum("ntij,nij->nt", Hc, a.conj())                               # (N, Tp), N = B * n_sc
+        s_poly = poly2_extrapolate(s.detach(), self.k_steps, self.tau_w)
+        s_hat = s @ torch.complex(self.w_re, self.w_im) + torch.complex(self.c_re, self.c_im) * s_poly             + _freq_delta(self, s, s_poly, x.dtype)
+        lin = _to_real((s_hat[:, None, None] * a)[:, None])
+        xa = _to_real(Hc * u.conj()[:, None])
+        sa = _to_real((s / math.sqrt(M * L))[:, :, None, None].expand(-1, -1, M, L))
+        sp = _to_real((s_poly / math.sqrt(M * L))[:, None, None, None].expand(-1, 1, M, L))
+        R = _to_complex(self.unet(torch.cat([xa, sa, sp], 1)))
+        return _to_real(R * u[:, None]) + lin
+
+
+def _tau_of(sd):
+    return float(sd["poly_tau"].item()) if "poly_tau" in sd else None
+
+
 def build_model_from_state_dict(sd, Tp, dropout=0.5):
     """체크포인트 키로 구조 판별 -> 생성 (가중치는 호출 측에서 load_state_dict)."""
+    if "pfreq_flag" in sd:
+        return BeamShortcutPolyFreqUNet(2 * Tp, int(sd["poly_k"].item()), int(sd["n_sc_buf"].item()), 2, dropout=dropout,
+                                        poly_tau=_tau_of(sd))
+    if "freq_flag" in sd:
+        return BeamAlignedPolyFreqUNet(2 * Tp, int(sd["poly_k"].item()), int(sd["n_sc_buf"].item()), 2, dropout=dropout,
+                                       poly_tau=_tau_of(sd))
     if "aligned_poly_flag" in sd:
-        return BeamAlignedPolyUNet(2 * Tp, int(sd["poly_k"].item()), 2, dropout=dropout)
+        return BeamAlignedPolyUNet(2 * Tp, int(sd["poly_k"].item()), 2, dropout=dropout, poly_tau=_tau_of(sd))
     if "aligned_dir_flag" in sd:
         raise ValueError("BSC-UNet-AD 체크포인트는 csi_models.py에서 지원하지 않음 (논문 제외 시험 모델)")
     if "poly_flag" in sd:
-        return BeamShortcutPolyUNet(2 * Tp, int(sd["poly_k"].item()), 2, dropout=dropout)
+        return BeamShortcutPolyUNet(2 * Tp, int(sd["poly_k"].item()), 2, dropout=dropout, poly_tau=_tau_of(sd))
     if "aligned_flag" in sd:
         return BeamAlignedUNet(2 * Tp, 2, dropout=dropout)
     if "w_re" in sd:

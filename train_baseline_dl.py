@@ -8,7 +8,7 @@ train_baseline_dl.py -- 딥러닝 baseline (LSTM / GRU / LSTM+CNN / Transformer)
             gradient clipping 1.0, 배치 = 윈도우 4개 x 부반송파 12개, 공통 위상 회전 증강,
             3-epoch 이동평균 val NMSE 최소 저장, patience 20, 최대 100 epoch, seed 42
   평가    : pooled NMSE_dB = 10 log10( Σ|pred − true|² / Σ|true|² ), evaluate.py와 같은 고정 시드 배치 (seed 12345, 16 윈도우)
-  저장    : (모델, horizon)마다 --out_root/v9b_Tp{Tp}_{model}[_kappa1]_k{K}ms/ 에 best_G.pt, log.csv, result.json
+  저장    : (모델, horizon)마다 --out_root/{v9b|v10}_Tp{Tp}_{model}[_kappa1]_k{K}ms/ 에 best_G.pt, log.csv, result.json
             evaluate.py에서 --ckpt NAME=dl:<model>:<path>:<K> 로 baseline 9종·제안 모델과 함께 유의성 검정 가능
 
 사용 예:
@@ -50,7 +50,8 @@ def train_one(a, name: str, k_ms: float, sps, dev):
     k = int(round(k_ms / tr.dt_ms))
     Tf = max(k, tr.Tf_file)                                        # k > 16도 학습 가능 (train_beam.py와 동일)
     W = {n: Windows(sp, Tp, Tf, 1, a.doppler) for n, sp in (("train", tr), ("val", va), ("test", te))}
-    tag = f"v9b_Tp{Tp}_{name}" + ("_kappa1" if a.doppler_rate_kappa == 1 else "") + f"_k{int(k_ms)}ms"
+    ds = "v10" if "v10" in os.path.basename(os.path.normpath(a.data_root)) else "v9b"   # 저장 폴더 이름에 데이터 버전
+    tag = f"{ds}_Tp{Tp}_{name}" + ("_kappa1" if a.doppler_rate_kappa == 1 else "") + f"_k{int(k_ms)}ms"
     out = os.path.join(a.out_root, tag); os.makedirs(out, exist_ok=True)
 
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed); torch.cuda.manual_seed_all(a.seed)

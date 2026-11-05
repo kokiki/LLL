@@ -43,6 +43,20 @@ def array_resp(B, device, gen=None):
     return torch.where(ideal, torch.ones_like(c), c).to(torch.complex64)
 
 
+def window_phase_augment(inp, tgt, n_sc, gen=None):
+    """공통 위상 회전 증강을 윈도우 단위로: 한 윈도우의 부반송파 n_sc개(배치에서 연속 샘플)에 같은 φ ~ U[0, 2π)를 곱해
+    부반송파 사이 상대 위상(주파수 구조)을 보존한다 (부반송파 공동 처리 모델용)."""
+    n, C, H, W = inp.shape
+    phi = (2 * math.pi * torch.rand(n // n_sc, device=inp.device, generator=gen)).repeat_interleave(n_sc)
+    c, s = torch.cos(phi)[:, None, None, None], torch.sin(phi)[:, None, None, None]
+
+    def rot(z, F):
+        z = z.view(n, F, 2, H, W)
+        re, im = z[:, :, 0], z[:, :, 1]
+        return torch.stack([re * c - im * s, re * s + im * c], 2).reshape(n, 2 * F, H, W)
+    return rot(inp, C // 2), rot(tgt, tgt.shape[1] // 2)
+
+
 def dir_augment(inp, tgt, gen=None):
     """방향 증강: 위성 쪽 채널은 모든 경로가 같은 방향의 평면파(rank-1)라, 배열 위상 기울기 e^{j(αm+βn)}를 곱하면
     다른 방향(방위각·off-nadir)의 단말 채널이 된다. 샘플별 α, β ~ U[-π, π)를 입력 모든 프레임과 정답에 같이 곱함
@@ -59,7 +73,8 @@ def dir_augment(inp, tgt, gen=None):
         re, im = z[:, :, 0], z[:, :, 1]
         return torch.stack([re * c - im * s, re * s + im * c], 2).reshape(n, 2 * F, H, W)
     return rot(inp, C // 2), rot(tgt, tgt.shape[1] // 2)
-from csi_models import BeamAlignedPolyUNet, BeamAlignedUNet, BeamShortcutPolyUNet, BeamShortcutUNet, GeneratorUNet
+from csi_models import (BeamAlignedPolyFreqUNet, BeamShortcutPolyFreqUNet, BeamAlignedPolyUNet, BeamAlignedUNet, BeamShortcutPolyUNet, BeamShortcutUNet,
+                        GeneratorUNet)
 
 
 def parse_args():
@@ -74,6 +89,10 @@ def parse_args():
     ap.add_argument("--lambda_cycle", type=float, default=0.3)
     ap.add_argument("--no_shortcut", action="store_true", help="ablation: 선형 지름길 없는 순수 UNet")
     ap.add_argument("--aligned", action="store_true", help="BSC-UNet-A: 빔 정렬 좌표 UNet + replicate 패딩 (가장자리 효과 완화)")
+    ap.add_argument("--poly_tau", type=float, default=None,
+                    help="2차 외삽 지름길의 최근 강조 가중 τ [관측 수], w(o) = exp(o/τ) (기본: 균등 가중)")
+    ap.add_argument("--freq_joint", action="store_true",
+                    help="부반송파 공동 빔계수 보정망: --poly_shortcut와 함께 BSC-UNet-PF, --aligned도 주면 BSC-UNet-APF (위상 증강은 윈도우 단위로 같은 위상)")
     ap.add_argument("--poly_shortcut", action="store_true",
                     help="BSC-UNet-P: 빔 지름길에 빔계수 위상 2차/진폭 1차 외삽(ManifoldPoly2와 같은 식)을 더함 (Doppler 변화율 2차 위상 대응)")
     ap.add_argument("--sym_out", action="store_true", help="BSC-UNet UNet 출력층을 대칭 구조로 (맨 윗행 가장자리 오차 완화)")
@@ -179,9 +198,13 @@ def main():
     gkw = {"sym_out": True} if a.sym_out else {}
     if a.pad_replicate:
         gkw["pad_mode"] = "replicate"
-    if a.poly_shortcut:
+    if a.freq_joint:
+        assert a.poly_shortcut, "--freq_joint는 --poly_shortcut와 함께 사용"
+        Gcls = BeamAlignedPolyFreqUNet if a.aligned else BeamShortcutPolyFreqUNet
+        G = Gcls(2 * Tp, k, tr.n_sc, 2, dropout=a.dropout, n_bottleneck_layers=a.n_bottleneck_layers, poly_tau=a.poly_tau).to(dev)
+    elif a.poly_shortcut:
         Gcls = BeamAlignedPolyUNet if a.aligned else BeamShortcutPolyUNet     # --aligned --poly_shortcut = BSC-UNet-AP
-        G = Gcls(2 * Tp, k, 2, dropout=a.dropout, n_bottleneck_layers=a.n_bottleneck_layers).to(dev)
+        G = Gcls(2 * Tp, k, 2, dropout=a.dropout, n_bottleneck_layers=a.n_bottleneck_layers, poly_tau=a.poly_tau).to(dev)
     else:
         G = Gcls(2 * Tp, 2, dropout=a.dropout, n_bottleneck_layers=a.n_bottleneck_layers, **gkw).to(dev)
     opt = torch.optim.Adam(G.parameters(), lr=a.lr, betas=(a.beta1, 0.999))
@@ -215,7 +238,7 @@ def main():
                                     **({"elem_resp_fn": array_resp} if a.array_aug else {})):
             x, y = to_model_io(d, k)
             if not a.no_phase_aug:
-                x, y = phase_augment(x, y, g_aug)
+                x, y = window_phase_augment(x, y, tr.n_sc, g_aug) if a.freq_joint else phase_augment(x, y, g_aug)
             if a.dir_aug:
                 x, y = dir_augment(x, y, g_aug)
             if not a.rcg_cycle:

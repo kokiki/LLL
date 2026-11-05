@@ -1,0 +1,10 @@
+[2026-10-27 08:49:29] start BSC-UNet-PF test
+[2026-10-27 08:49:30] start runs/train_v9b_Tp20_bscPF_kappa1_k1ms.log
+[2026-10-27 08:49:30] start runs/train_v9b_Tp20_bscPF_kappa1_k16ms.log
+[2026-10-27 12:37:10] done runs/train_v9b_Tp20_bscPF_kappa1_k1ms.log
+[2026-10-27 12:37:15] done runs/train_v9b_Tp20_bscPF_kappa1_k16ms.log
+[2026-10-27 12:37:15] start runs/eval_v9b_kappa1_bscPF_test.log
+[2026-10-27 12:39:21] done runs/eval_v9b_kappa1_bscPF_test.log
+[2026-10-27 12:39:21] start runs/eval_v9b_kappa1_bscPF_guard.log
+[2026-10-27 12:41:46] done runs/eval_v9b_kappa1_bscPF_guard.log
+[2026-10-27 12:41:46] BSC-UNet-PF eval done

@@ -5,8 +5,9 @@ make_tables_final.py -- 최종 결과표 (제안 모델 BSC-UNet-P, v9b)
   표 1  주 비교 (test): baseline 7종 vs BSC-UNet-P, 최고 baseline 대비 Δ (에피소드 bootstrap 95% CI)
   표 2  guard 확인
   표 3  LOS / NLOS (test)
-  표 4  ablation (test·guard): 딥러닝만 / 선형 지름길만 / 2차 외삽만 / 최적 고전 조합 / 선형 지름길 + UNet / 제안
-  표 5  Doppler 변화율 스케일 κ 민감도 (κ = 1 / 0.155, k = 1–16, ManifoldCombo 대비)
+  표 4  ablation (test·guard): 딥러닝만 / 선형 지름길만 / 2차 외삽만 / 선형 지름길 + UNet / 제안
+  표 5  Doppler 변화율 스케일 κ 민감도 (κ = 1 / 0.155, k = 1–16, ManifoldPoly2 대비)
+  (ManifoldCombo는 논문 표에서 제외)
   표 6  방위각 일반화 시험 (한계)
 입력: κ = 1     runs/eval_v9b_kappa1_main_*.json (baseline 9종 + bscP + bscI), runs/eval_v9b_kappa1_unet_*.json,
                 runs/eval_bearing_v9b_kappa1.json
@@ -98,7 +99,6 @@ def write(kappa):
     w("## 표 4. ablation\n")
     w("딥러닝만 = 빔 추정·지름길 없이 UNet이 history에서 직접 예측. 나머지는 빔 추정(배열 매니폴드)이 같고 빔 계수 예측과 UNet 유무만 다르다. "
       "ManifoldLinReg = 선형 지름길만 (UNet 없음, 닫힌 식 적합), ManifoldPoly2 = 2차 외삽 지름길만 (학습 없음), "
-      "ManifoldCombo = 제안 모델의 지름길 입력(빔계수 history + 2차 외삽값)을 UNet 없이 train ridge로 최적 적합, "
       "BSC-UNet-I = 선형 지름길 + UNet, BSC-UNet-P = 선형 + 2차 외삽 지름길 + UNet (제안). P − I는 pooled NMSE 차이 (신뢰구간 없음). "
       "'–' = 아직 학습하지 않음.\n")
     for split in ("test", "guard"):
@@ -108,28 +108,26 @@ def write(kappa):
         w("|---|" + "---|" * len(KS))
         w("| 딥러닝만 (지름길 없는 UNet) | " + " | ".join(
             (f"{Gs[str(k)]['all'][f'unet_k{k}']:.2f}" if f"unet_k{k}" in Gs[str(k)]["all"] else "–") for k in KS) + " |")
-        for lab, key in (("선형 지름길만 (ManifoldLinReg)", "ManifoldLinReg"), ("2차 외삽 지름길만 (ManifoldPoly2)", "ManifoldPoly2"),
-                         ("선형 + 2차 외삽 최적 조합, UNet 없음 (ManifoldCombo)", "ManifoldCombo")):
+        for lab, key in (("선형 지름길만 (ManifoldLinReg)", "ManifoldLinReg"), ("2차 외삽 지름길만 (ManifoldPoly2)", "ManifoldPoly2")):
             w(f"| {lab} | " + " | ".join(f"{Gs[str(k)]['all'][key]:.2f}" for k in KS) + " |")
         w("| 선형 지름길 + UNet (BSC-UNet-I) | " + " | ".join(f"{Gs[str(k)]['all'][f'bscI_k{k}']:.2f}" for k in KS) + " |")
         w("| **선형 + 2차 외삽 지름길 + UNet (BSC-UNet-P)** | " + " | ".join(f"**{Gs[str(k)]['all'][f'bscP_k{k}']:.2f}**" for k in KS) + " |")
-        w("| Δ P − ManifoldPoly2 | " + " | ".join(fd(Ps[f'bscP_k{k}']['all']['ManifoldPoly2']) for k in KS) + " |")
-        w("| **Δ P − ManifoldCombo (UNet의 순수 기여)** | " + " | ".join(f"**{fd(Ps[f'bscP_k{k}']['all']['ManifoldCombo'])}**" for k in KS) + " |")
+        w("| **Δ P − ManifoldPoly2 (학습 없는 2차 외삽 대비)** | " + " | ".join(f"**{fd(Ps[f'bscP_k{k}']['all']['ManifoldPoly2'])}**" for k in KS) + " |")
         w("| Δ P − BSC-UNet-I | " + " | ".join(f"{Gs[str(k)]['all'][f'bscP_k{k}'] - Gs[str(k)]['all'][f'bscI_k{k}']:+.2f}" for k in KS) + " |\n")
     w("## 표 5. Doppler 변화율 스케일 κ 민감도\n")
     w("κ = 1: 보상 없는 실제 Doppler 변화율 (주 결과). κ = 0.155: 변화율 잔차의 15.5%만 남는 부분 보상 가정. "
       "각 조건에서 baseline은 같은 κ의 train/val로 적합하고 모델은 같은 κ 데이터로 학습했다. "
-      "Δ = BSC-UNet-P − ManifoldCombo (같은 지름길 입력의 최적 고전 조합 대비 UNet의 순수 기여).\n")
+      "Δ = BSC-UNet-P − ManifoldPoly2 (학습 없는 2차 외삽 지름길 대비).\n")
     for split in ("test", "guard"):
         w(f"### {split}\n")
         w("| κ | 구성 | " + " | ".join(f"k={k}" for k in KS) + " |")
         w("|---|---|" + "---|" * len(KS))
         for kap in ("1", "0.155"):
             Gk, Pk = load([f"runs/{CFG[kap]['main']}_{split}.json"])
-            w(f"| {kap} | ManifoldCombo | " + " | ".join(f"{Gk[str(k)]['all']['ManifoldCombo']:.2f}" for k in KS) + " |")
+            w(f"| {kap} | ManifoldPoly2 | " + " | ".join(f"{Gk[str(k)]['all']['ManifoldPoly2']:.2f}" for k in KS) + " |")
             w(f"| {kap} | BSC-UNet-I | " + " | ".join(f"{Gk[str(k)]['all'][f'bscI_k{k}']:.2f}" for k in KS) + " |")
             w(f"| {kap} | **BSC-UNet-P** | " + " | ".join(f"**{Gk[str(k)]['all'][f'bscP_k{k}']:.2f}**" for k in KS) + " |")
-            w(f"| {kap} | Δ P − ManifoldCombo | " + " | ".join(fd(Pk[f'bscP_k{k}']['all']['ManifoldCombo']) for k in KS) + " |")
+            w(f"| {kap} | Δ P − ManifoldPoly2 | " + " | ".join(fd(Pk[f'bscP_k{k}']['all']['ManifoldPoly2']) for k in KS) + " |")
         w("")
     fb = f"runs/{c['bearing']}"
     if os.path.exists(fb):

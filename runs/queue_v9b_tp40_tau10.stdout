@@ -1,0 +1,14 @@
+[2026-10-24 23:50:27] start T_p = 40, ¥ó = 10 test
+[2026-10-24 23:50:27] start runs/train_v9b_Tp40_bscP_tau10_kappa1_k1ms.log
+[2026-10-24 23:50:27] start runs/train_v9b_Tp40_bscP_tau10_kappa1_k16ms.log
+[2026-10-25 01:27:10] done runs/train_v9b_Tp40_bscP_tau10_kappa1_k1ms.log
+[2026-10-25 01:27:10] done runs/train_v9b_Tp40_bscP_tau10_kappa1_k16ms.log
+[2026-10-25 01:27:10] start runs/train_v9b_Tp40_bscAPF_tau10_kappa1_k1ms.log
+[2026-10-25 01:27:10] start runs/train_v9b_Tp40_bscAPF_tau10_kappa1_k16ms.log
+[2026-10-25 04:35:02] done runs/train_v9b_Tp40_bscAPF_tau10_kappa1_k1ms.log
+[2026-10-25 04:35:02] done runs/train_v9b_Tp40_bscAPF_tau10_kappa1_k16ms.log
+[2026-10-25 04:35:02] start runs/eval_v9b_kappa1_Tp40_tau10_test.log
+[2026-10-25 04:50:48] done runs/eval_v9b_kappa1_Tp40_tau10_test.log
+[2026-10-25 04:50:48] start runs/eval_v9b_kappa1_Tp40_tau10_guard.log
+[2026-10-25 05:07:32] done runs/eval_v9b_kappa1_Tp40_tau10_guard.log
+[2026-10-25 05:07:32] T_p = 40, ¥ó = 10 eval done

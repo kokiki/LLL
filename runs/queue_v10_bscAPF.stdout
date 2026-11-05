@@ -1,0 +1,10 @@
+[2026-10-21 21:51:32] start BSC-UNet-APF test
+[2026-10-21 21:51:32] start runs/train_v10_Tp20_bscAPF_kappa1_k1ms.log
+[2026-10-21 21:51:32] start runs/train_v10_Tp20_bscAPF_kappa1_k16ms.log
+[2026-10-22 01:27:26] done runs/train_v10_Tp20_bscAPF_kappa1_k1ms.log
+[2026-10-22 01:27:26] done runs/train_v10_Tp20_bscAPF_kappa1_k16ms.log
+[2026-10-22 01:27:26] start runs/eval_v10_kappa1_bscAPF_test.log
+[2026-10-22 01:29:15] done runs/eval_v10_kappa1_bscAPF_test.log
+[2026-10-22 01:29:15] start runs/eval_v10_kappa1_bscAPF_guard.log
+[2026-10-22 01:31:17] done runs/eval_v10_kappa1_bscAPF_guard.log
+[2026-10-22 01:31:17] BSC-UNet-APF eval done

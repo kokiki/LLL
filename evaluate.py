@@ -37,6 +37,7 @@ def main():
     ap.add_argument("--n_boot", type=int, default=10000)
     ap.add_argument("--leak_check", action="store_true")
     ap.add_argument("--elev_range", type=float, nargs=2, default=None, help="모든 split을 이 고각 범위 에피소드로 제한 (비교 실험용)")
+    ap.add_argument("--poly_tau", type=float, default=None, help="2차 외삽 baseline의 최근 강조 가중 τ [관측 수] (기본: 균등)")
     ap.add_argument("--doppler_rate_kappa", type=float, default=None,
                     help="v9b Doppler 변화율 잔차 스케일을 κ=0.155에서 이 값으로 바꿔 사용 (1 = 실제 변화율, 민감도 실험용)")
     ap.add_argument("--out", default=None)
@@ -66,7 +67,7 @@ def main():
     Wtr, Wva, Wev = (Windows(s, Tp, Tf, a.win_stride, a.doppler) for s in (tr, va, ev))
     print(f"eval split={a.split} {ev}  windows={len(Wev)}  ks={ks} (x{tr.dt_ms}ms)  load {time.time()-t0:.1f}s", flush=True)
     t0 = time.time()
-    bl = Baselines(Tp, ks, tr.dt_ms, dev).fit(Wtr, Wva)
+    bl = Baselines(Tp, ks, tr.dt_ms, dev, poly_tau=a.poly_tau).fit(Wtr, Wva)
     print(f"baselines fitted {time.time()-t0:.1f}s  noise_var={bl.nv:.3e}  LinReg α by k={bl.alpha}  BeamLinReg α by k={bl.alpha_beam}  ManifoldLinReg α by k={bl.alpha_manifold}  ManifoldCombo α by k={bl.alpha_combo}", flush=True)
 
     methods = list(NAMES) + [c[0] for c in ck]

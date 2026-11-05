@@ -1,0 +1,15 @@
+[2026-10-21 23:18:30] wait for run_v10_bscAPF.py
+[2026-10-22 01:31:31] start T_p = 40, ¥ó = 10 test
+[2026-10-22 01:31:31] start runs/train_v10_Tp40_bscAP_tau10_kappa1_k1ms.log
+[2026-10-22 01:31:31] start runs/train_v10_Tp40_bscAP_tau10_kappa1_k16ms.log
+[2026-10-22 04:33:45] done runs/train_v10_Tp40_bscAP_tau10_kappa1_k1ms.log
+[2026-10-22 04:33:45] done runs/train_v10_Tp40_bscAP_tau10_kappa1_k16ms.log
+[2026-10-22 04:33:45] start runs/train_v10_Tp40_bscAPF_tau10_kappa1_k1ms.log
+[2026-10-22 04:33:45] start runs/train_v10_Tp40_bscAPF_tau10_kappa1_k16ms.log
+[2026-10-22 07:48:03] done runs/train_v10_Tp40_bscAPF_tau10_kappa1_k1ms.log
+[2026-10-22 07:48:03] done runs/train_v10_Tp40_bscAPF_tau10_kappa1_k16ms.log
+[2026-10-22 07:48:03] start runs/eval_v10_kappa1_Tp40_tau10_test.log
+[2026-10-22 08:03:44] done runs/eval_v10_kappa1_Tp40_tau10_test.log
+[2026-10-22 08:03:44] start runs/eval_v10_kappa1_Tp40_tau10_guard.log
+[2026-10-22 08:20:25] done runs/eval_v10_kappa1_Tp40_tau10_guard.log
+[2026-10-22 08:20:25] T_p = 40, ¥ó = 10 eval done
