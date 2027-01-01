@@ -1,0 +1,24 @@
+{
+  "params_total": 7044396,
+  "params_unet": 7044354,
+  "weights_MB_fp16": 13.436119079589844,
+  "weights_MB_fp32": 26.872238159179688,
+  "flops_per_window": {
+    "UNet (conv 등)": 47972352,
+    "FFT 거친 탐색": 4915200.0,
+    "정밀 탐색 (65×65)": 13731900,
+    "빔 계수 s": 40960,
+    "합계": 66660412.0
+  },
+  "flops_counter_total_real_view": 51352402,
+  "activations_MB_fp16_per_window (leaf 출력 합, 상한 추정)": 0.227783203125,
+  "per_period_U1_GFLOPs (12 윈도우)": 0.799924944,
+  "measured_ms_rtx2080ti": {
+    "UNet fp16 (12 윈도우)": 0.64,
+    "빔 추정 (12 윈도우, 원래 방식)": 0.44
+  },
+  "effective_GFLOPs_per_s": {
+    "UNet fp16": 899.4815999999998,
+    "빔 추정": 509.67436363636364
+  }
+}
