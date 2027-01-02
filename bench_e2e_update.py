@@ -3,7 +3,7 @@ bench_e2e_update.py -- "1 ms 갱신" 방식을 포함한 예측 주기 P ms당 �
 
 구조 (재학습 없음, csi_models.py 수정 없음)
   주기 P ms마다 한 번, 최신 관측 history로 다음을 순서대로 수행 (같은 GPU, 단일 스트림):
-    ① H2D     : 새 스냅샷 (U, 12, 256) -> GPU 링 버퍼
+    ① H2D     : 주기 동안 쌓인 새 스냅샷 min(P, T_p)개 (·, U, 12, 256) -> GPU 링 버퍼 (T_p, U, 12, 256), 연속 슬롯 직접 복사
     ② 전처리  : 정규화(÷c_m), Doppler 잔차 ω 추정·회전 제거, 모델 입력 변환
     ③ 추론    : BSC-UNet-P(k) forward (fp16 UNet + CUDA Graph)
     ③' 갱신비 : 모델 내부 빔 추정 결과 a를 재사용(그래프 캡처 때만 cm.manifold_beam을 감싸 저장), s = a^H h,
@@ -80,12 +80,17 @@ def make_model(k, n_win, P):
 def run_period(st, U, Tp, k, P, model):
     ev = [torch.cuda.Event(enable_timing=True) for _ in range(6)]
     ev[0].record()
-    pos = st["pos"]                                                           # ① H2D
-    st["ring"][:, :, pos].copy_(st["snap_cpu"], non_blocking=True)
-    st["pos"] = (pos + 1) % Tp
+    # ① H2D: 한 주기 동안 1 ms마다 쌓인 새 스냅샷 P개(링 크기 Tp를 넘으면 최근 Tp개)를 한 번에 전송.
+    #   링 버퍼 배치 (Tp, U, S, N): 슬롯이 연속 메모리라 고정 메모리 -> GPU 직접 복사(끝에서 되돌아가면 2회).
+    n_new = min(P, Tp)
+    pos = st["pos"]; m = min(n_new, Tp - pos)
+    st["ring"][pos:pos + m].copy_(st["snap_cpu"][:m], non_blocking=True)
+    if m < n_new:
+        st["ring"][:n_new - m].copy_(st["snap_cpu"][m:], non_blocking=True)
+    st["pos"] = (pos + n_new) % Tp
     ev[1].record()
     order = (torch.arange(Tp, device="cuda") + st["pos"]) % Tp                # ② 전처리
-    h = st["ring"][:, :, order] / st["cm"][:, None, None, None]
+    h = st["ring"][order].permute(1, 2, 0, 3) / st["cm"][:, None, None, None]   # (U,S,Tp,N)
     r = (h[:, :, :-1].conj() * h[:, :, 1:]).sum(dim=(1, 2, 3))
     omega = torch.angle(r)
     o_h = torch.arange(Tp, device="cuda", dtype=torch.float32) - (Tp - 1)
@@ -117,8 +122,8 @@ def run_period(st, U, Tp, k, P, model):
 
 def bench(U, Tp, k, P, periods, warm=30):
     model = make_model(k, U * S, P)
-    st = {"ring": torch.randn(U, S, Tp, N, dtype=torch.complex64, device="cuda"), "pos": 0,
-          "snap_cpu": torch.randn(U, S, N, dtype=torch.complex64).pin_memory(),
+    st = {"ring": torch.randn(Tp, U, S, N, dtype=torch.complex64, device="cuda"), "pos": 0,
+          "snap_cpu": torch.randn(min(P, Tp), U, S, N, dtype=torch.complex64).pin_memory(),
           "cm": torch.rand(U, device="cuda") + 0.5,
           "W_cpu": torch.empty(S, P, N, U, dtype=torch.complex64).pin_memory(),
           "g_cpu": torch.empty(U, S, P).pin_memory()}
@@ -143,7 +148,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--users", type=int, nargs="*", default=[1, 2, 4, 8, 16, 25])
     ap.add_argument("--k", type=int, default=8, help="모델 horizon (= ⌈D⌉, 담당 시점 j = k..k+P-1)")
-    ap.add_argument("--P_max", type=int, default=20)
+    ap.add_argument("--P_max", type=int, default=30)
     ap.add_argument("--periods", type=int, default=1000)
     ap.add_argument("--fast_beam", default=None)
     ap.add_argument("--tag", default=None)
@@ -160,7 +165,7 @@ def main():
         for U in a.users:
             r1 = bench(U, b.TP, a.k, 1, a.periods)                            # 비교: P = 1
             res["rows"].append(r1)
-            P = max(2, int(np.ceil(r1["total_ms"]["p99"])))                   # p99 기준 첫 후보
+            P = max(2, int(np.ceil(r1["total_ms"]["median"])))                # 중앙값 기준 첫 후보 (p99 잡음으로 작은 P를 건너뛰지 않게)
             while True:
                 r = bench(U, b.TP, a.k, P, a.periods)
                 res["rows"].append(r)
